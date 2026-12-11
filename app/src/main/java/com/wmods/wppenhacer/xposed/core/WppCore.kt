@@ -306,10 +306,36 @@ object WppCore {
                             String::class.java
                         ) != -1
             }
-            if (senderMethod != null) {
+            if (senderMethod == null) {
+                // Previously this fell through silently, which made a failed send
+                // indistinguishable from a successful one. Log the candidates so
+                // the filter can be corrected against a new WhatsApp build.
+                YukiLog.log("sendMessageToRawJid: no sender method on ${actionUser?.name}")
+                actionUser?.declaredMethods?.forEach { m ->
+                    YukiLog.log(
+                        "  candidate: ${m.returnType.simpleName} ${m.name}(" +
+                            m.parameterTypes.joinToString { it.simpleName } + ")"
+                    )
+                }
+                Utils.showToast("Sender method not found", Toast.LENGTH_SHORT)
+                return
+            }
+            YukiLog.log(
+                "sendMessageToRawJid: jid=$rawJid via ${senderMethod.name}(" +
+                    senderMethod.parameterTypes.joinToString { it.simpleName } + ")"
+            )
+            run {
                 val userJid = createUserJid(rawJid)
                 if (userJid == null) {
+                    YukiLog.log("sendMessageToRawJid: createUserJid returned null for $rawJid")
                     Utils.showToast("UserJID not found", Toast.LENGTH_SHORT)
+                    return
+                }
+                YukiLog.log("sendMessageToRawJid: jid class=${userJid.javaClass.name}")
+                val instance = getActionUser()
+                if (instance == null) {
+                    YukiLog.log("sendMessageToRawJid: ActionUser instance is null")
+                    Utils.showToast("ActionUser not ready", Toast.LENGTH_SHORT)
                     return
                 }
                 val newObject = arrayOfNulls<Any>(senderMethod.parameterCount)
@@ -323,7 +349,9 @@ object WppCore {
                 val index2 =
                     ReflectionUtils.findIndexOfType(senderMethod.parameterTypes, List::class.java)
                 newObject[index2] = Collections.singletonList(userJid)
-                senderMethod.invoke(getActionUser(), *newObject)
+                YukiLog.log("sendMessageToRawJid: invoking with ${newObject.size} args")
+                val result = senderMethod.invoke(instance, *newObject)
+                YukiLog.log("sendMessageToRawJid: invoke returned ${result ?: "null"}")
                 Utils.showToast("Message sent to $rawJid", Toast.LENGTH_SHORT)
             }
         } catch (e: Exception) {
