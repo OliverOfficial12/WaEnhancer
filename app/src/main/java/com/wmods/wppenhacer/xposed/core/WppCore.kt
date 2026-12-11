@@ -361,6 +361,16 @@ object WppCore {
     }
 
     /**
+     * Classes the first sweep flagged as plausible homes for the text sender:
+     * those with a (List, String) -> List method, those whose methods take an
+     * FMessage alongside a String and recipient lists, and those holding the
+     * strings WhatsApp logs while sending.
+     */
+    private val SENDER_SUSPECTS = listOf(
+        "X.6ZW", "X.0bk", "X.13n", "X.19f", "X.7ql", "X.FI8", "X.1oC"
+    )
+
+    /**
      * Reports everything needed to locate WhatsApp's current text-send entry
      * point: the class the sender lookup runs against, with its whole
      * hierarchy, and an app-wide search for plausible replacements.
@@ -386,39 +396,50 @@ object WppCore {
                     cls = c.superclass
                 }
 
-                Unobfuscator.withDexKitBridge { bridge ->
-                    val listReturns = bridge.findMethod {
-                        matcher { returnType = "java.util.List" }
+                // The classes the first sweep pointed at, in full. Plain
+                // reflection, so the whole shape including modifiers is visible.
+                val ldr = actionUser?.classLoader
+                if (ldr != null) {
+                    for (name in SENDER_SUSPECTS) {
+                        val target = runCatching { ldr.loadClass(name) }.getOrNull()
+                        if (target == null) {
+                            YukiLog.log("SENDERDUMP: $name not loadable")
+                            continue
+                        }
+                        var c: Class<*>? = target
+                        while (c != null && c != Any::class.java) {
+                            YukiLog.log("SENDERDUMP: === ${c.name} ===")
+                            c.declaredMethods.forEach { m ->
+                                YukiLog.log(
+                                    "SENDERDUMP:   ${Modifier.toString(m.modifiers)} " +
+                                            "${m.returnType.name} ${m.name}(" +
+                                            m.parameterTypes.joinToString { it.name } + ")"
+                                )
+                            }
+                            c = c.superclass
+                        }
                     }
-                    val shaped = listReturns.filter { md ->
-                        md.paramTypeNames.contains("java.lang.String")
-                    }
-                    YukiLog.log(
-                        "SENDERDUMP: list-returning=${listReturns.size} " +
-                                "with-String=${shaped.size}"
-                    )
-                    shaped.take(50).forEach { md ->
-                        YukiLog.log(
-                            "SENDERDUMP: shape ${md.className}->${md.name}(" +
-                                    md.paramTypeNames.joinToString() + ")"
-                        )
-                    }
+                }
 
-                    val probes = listOf(
-                        "sendtextmessage", "sendTextMessage", "sendTextMsg",
-                        "sendmessage", "MessageSender", "sendto", "/sendtext"
-                    )
-                    for (p in probes) {
+                // What the code that logs about sending actually calls.
+                Unobfuscator.withDexKitBridge { bridge ->
+                    for (p in listOf("sendTextMessage", "MessageSender")) {
                         val hits = bridge.findMethod {
                             matcher { addUsingString(p, StringMatchType.Contains) }
                         }
-                        YukiLog.log("SENDERDUMP: probe '$p' -> ${hits.size}")
-                        hits.take(6).forEach { md ->
+                        for (md in hits) {
                             YukiLog.log(
-                                "SENDERDUMP:   '$p' ${md.className}->${md.name}(" +
+                                "SENDERDUMP: '$p' in ${md.className}->${md.name}(" +
                                         md.paramTypeNames.joinToString() + "): " +
                                         md.returnTypeName
                             )
+                            md.invokes.take(25).forEach { inv ->
+                                YukiLog.log(
+                                    "SENDERDUMP:     calls ${inv.className}->${inv.name}(" +
+                                            inv.paramTypeNames.joinToString() + "): " +
+                                            inv.returnTypeName
+                                )
+                            }
                         }
                     }
                     0
