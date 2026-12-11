@@ -71,6 +71,7 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
 
     private fun registerSenderMessage() {
         val filter = IntentFilter("com.wmods.wppenhacer.MESSAGE_SENT")
+        filter.addAction(ACTION_DEBUG_FIND_SENDER)
         ContextCompat.registerReceiver(
             Utils.application, SenderMessageBroadcastReceiver(), filter,
             ContextCompat.RECEIVER_EXPORTED
@@ -120,6 +121,9 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
     }
 
     companion object {
+        /** Asks for a one-off report on how to reach WhatsApp's text sender. */
+        const val ACTION_DEBUG_FIND_SENDER = "com.wmods.wppenhacer.DEBUG_FIND_SENDER"
+
         @Volatile
         private var taskerEnabled = false
 
@@ -137,6 +141,10 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
 
     class SenderMessageBroadcastReceiver : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            if (intent.action == ACTION_DEBUG_FIND_SENDER) {
+                WppCore.dumpSenderCandidates()
+                return
+            }
             YukiLog.log("Message sent")
             var number = intent.getStringExtra("number")
             if (number == null) {

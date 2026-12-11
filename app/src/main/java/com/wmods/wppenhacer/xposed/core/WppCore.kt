@@ -360,6 +360,76 @@ object WppCore {
         }
     }
 
+    /**
+     * Reports everything needed to locate WhatsApp's current text-send entry
+     * point: the class the sender lookup runs against, with its whole
+     * hierarchy, and an app-wide search for plausible replacements.
+     *
+     * Runs only when a debug broadcast asks for it, so it costs nothing
+     * during normal use.
+     */
+    @JvmStatic
+    fun dumpSenderCandidates() {
+        Utils.databaseExecutor.execute {
+            try {
+                YukiLog.log("SENDERDUMP: begin on ${actionUser?.name}")
+                var cls: Class<*>? = actionUser
+                while (cls != null && cls != Any::class.java) {
+                    val c = cls
+                    YukiLog.log("SENDERDUMP: class ${c.name}")
+                    c.declaredMethods.forEach { m ->
+                        YukiLog.log(
+                            "SENDERDUMP:   ${m.returnType.name} ${m.name}(" +
+                                    m.parameterTypes.joinToString { it.name } + ")"
+                        )
+                    }
+                    cls = c.superclass
+                }
+
+                Unobfuscator.withDexKitBridge { bridge ->
+                    val listReturns = bridge.findMethod {
+                        matcher { returnType = "java.util.List" }
+                    }
+                    val shaped = listReturns.filter { md ->
+                        md.paramTypeNames.contains("java.lang.String")
+                    }
+                    YukiLog.log(
+                        "SENDERDUMP: list-returning=${listReturns.size} " +
+                                "with-String=${shaped.size}"
+                    )
+                    shaped.take(50).forEach { md ->
+                        YukiLog.log(
+                            "SENDERDUMP: shape ${md.className}->${md.name}(" +
+                                    md.paramTypeNames.joinToString() + ")"
+                        )
+                    }
+
+                    val probes = listOf(
+                        "sendtextmessage", "sendTextMessage", "sendTextMsg",
+                        "sendmessage", "MessageSender", "sendto", "/sendtext"
+                    )
+                    for (p in probes) {
+                        val hits = bridge.findMethod {
+                            matcher { addUsingString(p, StringMatchType.Contains) }
+                        }
+                        YukiLog.log("SENDERDUMP: probe '$p' -> ${hits.size}")
+                        hits.take(6).forEach { md ->
+                            YukiLog.log(
+                                "SENDERDUMP:   '$p' ${md.className}->${md.name}(" +
+                                        md.paramTypeNames.joinToString() + "): " +
+                                        md.returnTypeName
+                            )
+                        }
+                    }
+                    0
+                }
+                YukiLog.log("SENDERDUMP: end")
+            } catch (e: Throwable) {
+                YukiLog.log("SENDERDUMP: failed: $e")
+            }
+        }
+    }
+
     @JvmStatic
     fun sendReaction(s: String, objMessage: Any?) {
         try {
