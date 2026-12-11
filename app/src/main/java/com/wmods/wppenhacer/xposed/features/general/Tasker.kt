@@ -59,6 +59,10 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
                     intent.putExtra("name", name)
                     intent.putExtra("message", msg)
                     intent.putExtra("group", userJid.isGroup)
+                    // Same chat identifiers as MESSAGE_RECEIVED, so a listener can
+                    // confirm its own send landed in the right chat.
+                    intent.putExtra("jid", userJid.phoneRawString ?: userJid.userRawString)
+                    intent.putExtra("message_id", messageId)
                     Utils.application.sendBroadcast(intent)
                 }
             }
@@ -87,11 +91,27 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
                 if (TextUtils.isEmpty(msg) || userJid.isStatus) return@before
                 Utils.databaseExecutor.execute {
                     val name = WppCore.getContactName(userJid)
+                    val isGroup = userJid.isGroup
+                    val participantJid =
+                        if (isGroup) fMsg.userJid.takeIf { !it.isNull } else null
+                    val participantNumber = participantJid?.phoneNumber
+                    val participantRawJid =
+                        participantJid?.let { it.phoneRawString ?: it.userRawString }
+                    val participantName = participantJid?.let { WppCore.getContactName(it) }
+                    val messageId = fMsg.key.messageID
                     Handler(Utils.application.mainLooper).post {
                         val intent = Intent("com.wmods.wppenhacer.MESSAGE_RECEIVED")
                         intent.putExtra("number", number)
                         intent.putExtra("name", name)
                         intent.putExtra("message", msg)
+                        // Identify the chat, and in a group the member who posted,
+                        // so a listener can filter by sender and de-duplicate.
+                        intent.putExtra("jid", userJid.phoneRawString ?: userJid.userRawString)
+                        intent.putExtra("group", isGroup)
+                        intent.putExtra("message_id", messageId)
+                        intent.putExtra("participant", participantNumber)
+                        intent.putExtra("participant_jid", participantRawJid)
+                        intent.putExtra("participant_name", participantName)
                         Utils.application.sendBroadcast(intent)
                     }
                 }
@@ -125,8 +145,31 @@ class Tasker(loader: ClassLoader, preferences: SharedPreferences) : Feature(load
             }
             val message = intent.getStringExtra("message")
             if (number == null || message == null) return
-            number = number.replace("\\D".toRegex(), "")
-            WppCore.sendMessage(number, message)
+            val rawJid = resolveRawJid(intent, number) ?: return
+            WppCore.sendMessageToRawJid(rawJid, message)
+        }
+
+        /**
+         * Works out which chat to send to.
+         *
+         * A bare number still behaves exactly as before. A JID is now passed
+         * through untouched, so "<id>@g.us" reaches the group instead of being
+         * stripped to digits and turned into a contact that does not exist.
+         */
+        private fun resolveRawJid(intent: Intent, number: String): String? {
+            val explicitJid = intent.getStringExtra("jid")?.trim()
+            if (!explicitJid.isNullOrEmpty()) return explicitJid
+
+            val candidate = number.trim()
+            if (candidate.contains("@")) return candidate
+
+            val digits = candidate.replace("\\D".toRegex(), "")
+            if (digits.isEmpty()) return null
+            return if (intent.getBooleanExtra("group", false)) {
+                "$digits@g.us"
+            } else {
+                "$digits@s.whatsapp.net"
+            }
         }
     }
 }

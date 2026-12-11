@@ -287,6 +287,17 @@ object WppCore {
 
     @JvmStatic
     fun sendMessage(number: String, message: String) {
+        sendMessageToRawJid("$number@s.whatsapp.net", message)
+    }
+
+    /**
+     * Sends a text message to any raw JID, so group chats ("<id>@g.us") work as
+     * well as individual contacts ("<number>@s.whatsapp.net").
+     *
+     * [sendMessage] delegates here, so its behaviour is unchanged.
+     */
+    @JvmStatic
+    fun sendMessageToRawJid(rawJid: String, message: String) {
         try {
             val senderMethod = ReflectionUtils.findMethodUsingFilterIfExists(actionUser) { method ->
                 List::class.java.isAssignableFrom(method.returnType) &&
@@ -296,7 +307,7 @@ object WppCore {
                         ) != -1
             }
             if (senderMethod != null) {
-                val userJid = createUserJid("$number@s.whatsapp.net")
+                val userJid = createUserJid(rawJid)
                 if (userJid == null) {
                     Utils.showToast("UserJID not found", Toast.LENGTH_SHORT)
                     return
@@ -313,7 +324,7 @@ object WppCore {
                     ReflectionUtils.findIndexOfType(senderMethod.parameterTypes, List::class.java)
                 newObject[index2] = Collections.singletonList(userJid)
                 senderMethod.invoke(getActionUser(), *newObject)
-                Utils.showToast("Message sent to $number", Toast.LENGTH_SHORT)
+                Utils.showToast("Message sent to $rawJid", Toast.LENGTH_SHORT)
             }
         } catch (e: Exception) {
             Utils.showToast("Error in sending message:${e.message}", Toast.LENGTH_SHORT)
