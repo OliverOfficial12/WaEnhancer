@@ -69,6 +69,13 @@ object WppCore {
     private var mWaJidMapRepository: Any? = null
     private var convertJidToLid: Method? = null
     private var actionUser: Class<*>? = null
+
+    /**
+     * Recent WhatsApp builds moved plain text sending off the ActionUser
+     * class, which is why the old lookup finds nothing there.
+     */
+    private var textSenderClass: Class<*>? = null
+    private var mTextSender: Any? = null
     private var cachedMessageStoreKey: Method? = null
     private var conversationJidField: Field? = null
     private var meManagerPhoneJidField: Field? = null
@@ -117,6 +124,15 @@ object WppCore {
             actionUser!!.resolve().constructor { }.hookAll {
                 after {
                     mActionUser = instance
+                }
+            }
+
+            // Text sender, captured the same way as ActionUser above.
+            textSenderClass = runCatching { loader.loadClass(TEXT_SENDER_CLASS) }.getOrNull()
+            YukiLog.log("TextSender: ${textSenderClass?.name ?: "not found"}")
+            textSenderClass?.let { sender ->
+                sender.resolve().constructor { }.hookAll {
+                    after { mTextSender = instance }
                 }
             }
 
@@ -296,8 +312,64 @@ object WppCore {
      *
      * [sendMessage] delegates here, so its behaviour is unchanged.
      */
+    /**
+     * Sends through the class that now owns plain text sending.
+     *
+     * Looks for its two-argument "chat plus text" method rather than a fixed
+     * name, and only calls it once the chat argument is known to accept the
+     * JID, so a mismatch is reported instead of guessed at.
+     *
+     * @return true when the message was handed to WhatsApp.
+     */
+    private fun trySendViaTextSender(rawJid: String, message: String): Boolean {
+        val cls = textSenderClass ?: return false
+        val instance = mTextSender ?: run {
+            YukiLog.log("textsender: no instance captured yet")
+            return false
+        }
+        val jid = createUserJid(rawJid) ?: run {
+            YukiLog.log("textsender: could not build a JID for $rawJid")
+            return false
+        }
+        val candidates = cls.declaredMethods.filter { m ->
+            m.returnType == Void.TYPE && m.parameterCount == 2 &&
+                    m.parameterTypes[1] == String::class.java
+        }
+        for (m in candidates) {
+            val chatType = m.parameterTypes[0]
+            val accepts = chatType.isInstance(jid)
+            YukiLog.log(
+                "textsender: ${m.name} wants ${chatType.name}, " +
+                        "jid is ${jid.javaClass.name}, accepts=$accepts"
+            )
+            if (!accepts) {
+                var t: Class<*>? = chatType
+                while (t != null && t != Any::class.java) {
+                    YukiLog.log("textsender:   ${m.name} arg type chain: ${t.name}")
+                    t = t.superclass
+                }
+                continue
+            }
+            return try {
+                m.isAccessible = true
+                m.invoke(instance, jid, message)
+                YukiLog.log("textsender: sent to $rawJid via ${m.name}")
+                true
+            } catch (e: Throwable) {
+                YukiLog.log("textsender: ${m.name} threw $e")
+                false
+            }
+        }
+        YukiLog.log("textsender: no usable method (2-arg candidates=${candidates.size})")
+        return false
+    }
+
     @JvmStatic
     fun sendMessageToRawJid(rawJid: String, message: String) {
+        if (trySendViaTextSender(rawJid, message)) {
+            Utils.showToast("Message sent to $rawJid", Toast.LENGTH_SHORT)
+            return
+        }
         try {
             val senderMethod = ReflectionUtils.findMethodUsingFilterIfExists(actionUser) { method ->
                 List::class.java.isAssignableFrom(method.returnType) &&
@@ -366,6 +438,13 @@ object WppCore {
      * FMessage alongside a String and recipient lists, and those holding the
      * strings WhatsApp logs while sending.
      */
+    /**
+     * The class that owns text sending on this WhatsApp build. Obfuscated
+     * names move between releases, so a failure to find it is reported rather
+     * than left to surface as a message that never arrives.
+     */
+    private const val TEXT_SENDER_CLASS = "X.6ZW"
+
     private val SENDER_SUSPECTS = listOf(
         "X.6ZW", "X.0bk", "X.13n", "X.19f", "X.7ql", "X.FI8", "X.1oC"
     )
